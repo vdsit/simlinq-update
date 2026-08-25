@@ -36,6 +36,10 @@ var errFirmwareUpToDate = errors.New(
 	"firmware is already up to date",
 )
 
+var errFirmwareUpdateCancelled = errors.New(
+	"firmware update cancelled",
+)
+
 func downloadLatestFirmware(
 	device string,
 	currentVersion string,
@@ -144,6 +148,25 @@ func downloadLatestFirmware(
 			release.Version,
 			func() {},
 			errFirmwareUpToDate
+	}
+
+	confirmed, err :=
+		confirmFirmwareUpdate(
+			device,
+			currentVersion,
+			release.Version,
+		)
+
+	if err != nil {
+		return "", "", nil,
+			err
+	}
+
+	if !confirmed {
+		return "",
+			release.Version,
+			func() {},
+			errFirmwareUpdateCancelled
 	}
 
 	fmt.Println(

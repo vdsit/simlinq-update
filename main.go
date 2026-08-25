@@ -58,6 +58,8 @@ type outgoingMessage struct {
 }
 
 func main() {
+	printSplashScreen()
+
 	portName := flag.String(
 		"port",
 		"",
@@ -180,6 +182,17 @@ func main() {
 
 			fmt.Println(
 				"No firmware update is required.",
+			)
+
+			return
+		}
+
+		if errors.Is(
+			err,
+			errFirmwareUpdateCancelled,
+		) {
+			fmt.Println(
+				"Firmware update cancelled.",
 			)
 
 			return
