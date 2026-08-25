@@ -67,13 +67,13 @@ func main() {
 	firmwarePath := flag.String(
 		"file",
 		"",
-		"path to firmware.bin",
+		"optional path to a local firmware.bin",
 	)
 
 	version := flag.String(
 		"version",
 		"",
-		"firmware version, for example 1.1.8",
+		"version of the local firmware file",
 	)
 
 	device := flag.String(
@@ -84,8 +84,25 @@ func main() {
 
 	flag.Parse()
 
-	if *firmwarePath == "" ||
+	if *firmwarePath != "" &&
 		*version == "" {
+
+		fmt.Fprintln(
+			os.Stderr,
+			"-version is required when -file is used",
+		)
+
+		flag.Usage()
+		os.Exit(2)
+	}
+
+	if *firmwarePath == "" &&
+		*version != "" {
+
+		fmt.Fprintln(
+			os.Stderr,
+			"-version can only be used together with -file",
+		)
 
 		flag.Usage()
 		os.Exit(2)
@@ -113,10 +130,78 @@ func main() {
 		}
 	}
 
+	currentVersion, err :=
+		readPanelFirmwareVersion(
+			selectedPort,
+			*device,
+		)
+
+	if err != nil {
+		fmt.Fprintf(
+			os.Stderr,
+			"\nFailed to read panel version: %v\n",
+			err,
+		)
+
+		os.Exit(1)
+	}
+
+	fmt.Printf(
+		"Installed firmware: %s\n\n",
+		currentVersion,
+	)
+
+	selectedFirmwarePath :=
+		*firmwarePath
+
+	selectedVersion :=
+		*version
+
+	cleanup :=
+		func() {}
+
+	if selectedFirmwarePath == "" {
+		selectedFirmwarePath,
+			selectedVersion,
+			cleanup,
+			err =
+			downloadLatestFirmware(
+				*device,
+				currentVersion,
+			)
+
+		if errors.Is(
+			err,
+			errFirmwareUpToDate,
+		) {
+			fmt.Println(
+				"Panel is already up to date.",
+			)
+
+			fmt.Println(
+				"No firmware update is required.",
+			)
+
+			return
+		}
+
+		if err != nil {
+			fmt.Fprintf(
+				os.Stderr,
+				"\nFirmware download failed: %v\n",
+				err,
+			)
+
+			os.Exit(1)
+		}
+	}
+
+	defer cleanup()
+
 	if err := run(
 		selectedPort,
-		*firmwarePath,
-		*version,
+		selectedFirmwarePath,
+		selectedVersion,
 		*device,
 	); err != nil {
 		fmt.Fprintf(
@@ -714,10 +799,11 @@ func waitForStatus(
 			<-statusChannel:
 
 			if status.State == "ERROR" {
-				return status, fmt.Errorf(
-					"panel reported %s",
-					status.Message,
-				)
+				return status,
+					fmt.Errorf(
+						"panel reported %s",
+						status.Message,
+					)
 			}
 
 			if status.State == expectedState &&
