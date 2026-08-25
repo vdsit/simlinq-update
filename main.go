@@ -12,15 +12,18 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"go.bug.st/serial"
+	"go.bug.st/serial/enumerator"
 )
 
 const (
-	chunkSize       = 1024
-	defaultBaudRate = 115200
-	defaultTimeout  = 10 * time.Second
+	chunkSize        = 1024
+	defaultBaudRate  = 115200
+	defaultTimeout   = 10 * time.Second
+	discoveryTimeout = 2 * time.Second
 )
 
 type receivedMessage struct {
@@ -58,7 +61,7 @@ func main() {
 	portName := flag.String(
 		"port",
 		"",
-		"serial port, for example /dev/cu.usbmodem1101",
+		"optional serial port; detected automatically when omitted",
 	)
 
 	firmwarePath := flag.String(
@@ -81,16 +84,37 @@ func main() {
 
 	flag.Parse()
 
-	if *portName == "" ||
-		*firmwarePath == "" ||
+	if *firmwarePath == "" ||
 		*version == "" {
 
 		flag.Usage()
 		os.Exit(2)
 	}
 
+	selectedPort :=
+		*portName
+
+	if selectedPort == "" {
+		var err error
+
+		selectedPort, err =
+			discoverPanelPort(
+				*device,
+			)
+
+		if err != nil {
+			fmt.Fprintf(
+				os.Stderr,
+				"\nDiscovery failed: %v\n",
+				err,
+			)
+
+			os.Exit(1)
+		}
+	}
+
 	if err := run(
-		*portName,
+		selectedPort,
 		*firmwarePath,
 		*version,
 		*device,
@@ -102,6 +126,211 @@ func main() {
 		)
 
 		os.Exit(1)
+	}
+}
+
+func discoverPanelPort(
+	device string,
+) (string, error) {
+	expectedDeviceID :=
+		"simlinq-" +
+			strings.ReplaceAll(
+				device,
+				"_",
+				"-",
+			)
+
+	fmt.Printf(
+		"Searching for %s...\n",
+		expectedDeviceID,
+	)
+
+	ports, err :=
+		enumerator.GetDetailedPortsList()
+
+	if err != nil {
+		return "", fmt.Errorf(
+			"list serial ports: %w",
+			err,
+		)
+	}
+
+	if len(ports) == 0 {
+		return "", errors.New(
+			"no serial ports found",
+		)
+	}
+
+	for _, portDetails := range ports {
+
+		if !portDetails.IsUSB {
+			continue
+		}
+
+		fmt.Printf(
+			"Checking %s...\n",
+			portDetails.Name,
+		)
+
+		deviceID, probeErr :=
+			discoverDeviceOnPort(
+				portDetails.Name,
+			)
+
+		if probeErr != nil {
+			continue
+		}
+
+		if deviceID != expectedDeviceID {
+			continue
+		}
+
+		fmt.Printf(
+			"Found %s on %s.\n\n",
+			deviceID,
+			portDetails.Name,
+		)
+
+		return portDetails.Name, nil
+	}
+
+	return "", fmt.Errorf(
+		"%s not found",
+		expectedDeviceID,
+	)
+}
+
+func discoverDeviceOnPort(
+	portName string,
+) (string, error) {
+	mode :=
+		&serial.Mode{
+			BaudRate: defaultBaudRate,
+			DataBits: 8,
+			Parity:   serial.NoParity,
+			StopBits: serial.OneStopBit,
+		}
+
+	port, err :=
+		serial.Open(
+			portName,
+			mode,
+		)
+
+	if err != nil {
+		return "", err
+	}
+
+	defer port.Close()
+
+	deviceIDChannel :=
+		make(
+			chan string,
+			1,
+		)
+
+	readErrorChannel :=
+		make(
+			chan error,
+			1,
+		)
+
+	go readDiscoveryMessages(
+		port,
+		deviceIDChannel,
+		readErrorChannel,
+	)
+
+	err =
+		sendMessage(
+			port,
+			"simlinq/discovery/request",
+			nil,
+		)
+
+	if err != nil {
+		return "", err
+	}
+
+	timer :=
+		time.NewTimer(
+			discoveryTimeout,
+		)
+
+	defer timer.Stop()
+
+	select {
+	case deviceID :=
+		<-deviceIDChannel:
+
+		return deviceID, nil
+
+	case err :=
+		<-readErrorChannel:
+
+		return "", err
+
+	case <-timer.C:
+		return "", errors.New(
+			"discovery timeout",
+		)
+	}
+}
+
+func readDiscoveryMessages(
+	reader io.Reader,
+	deviceIDChannel chan<- string,
+	readErrorChannel chan<- error,
+) {
+	scanner :=
+		bufio.NewScanner(reader)
+
+	scanner.Buffer(
+		make([]byte, 4096),
+		64*1024,
+	)
+
+	for scanner.Scan() {
+		var message receivedMessage
+
+		if json.Unmarshal(
+			scanner.Bytes(),
+			&message,
+		) != nil {
+
+			continue
+		}
+
+		if message.Topic !=
+			"simlinq/discovery/report" {
+
+			continue
+		}
+
+		var deviceID string
+
+		if json.Unmarshal(
+			message.Value,
+			&deviceID,
+		) != nil {
+
+			continue
+		}
+
+		if deviceID == "" {
+			continue
+		}
+
+		deviceIDChannel <- deviceID
+
+		return
+	}
+
+	if err := scanner.Err(); err != nil {
+		select {
+		case readErrorChannel <- err:
+		default:
+		}
 	}
 }
 
