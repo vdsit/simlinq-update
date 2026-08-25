@@ -60,6 +60,14 @@ type outgoingMessage struct {
 func main() {
 	printSplashScreen()
 
+	if err := waitForDirectorToClose(); err != nil {
+		fmt.Printf(
+			"Director check failed: %v\n",
+			err,
+		)
+		return
+	}
+
 	portName := flag.String(
 		"port",
 		"",
